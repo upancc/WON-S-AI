@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI CAMERA LAB</title>
+  <title>AI HAND TRACKING LAB</title>
 
   <style>
     * {
@@ -13,7 +13,7 @@
 
     body {
       margin: 0;
-      padding: 30px 20px;
+      padding: 25px;
       background: #0f172a;
       color: white;
       font-family: Arial, sans-serif;
@@ -21,35 +21,36 @@
     }
 
     h1 {
-      font-size: 32px;
       letter-spacing: 2px;
     }
 
     .subtitle {
       color: #94a3b8;
-      margin-bottom: 25px;
     }
 
     .camera-box {
+      position: relative;
       width: 100%;
       max-width: 720px;
-      margin: 0 auto;
+      margin: 25px auto;
       background: #020617;
       border: 2px solid #334155;
       border-radius: 20px;
       overflow: hidden;
+      aspect-ratio: 4 / 3;
     }
 
-    video {
-      display: block;
+    video, canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
       width: 100%;
-      aspect-ratio: 4 / 3;
-      object-fit: contain;
+      height: 100%;
       transform: scaleX(-1);
     }
 
-    .buttons {
-      margin: 25px 0;
+    canvas {
+      pointer-events: none;
     }
 
     button {
@@ -76,69 +77,215 @@
       cursor: not-allowed;
     }
 
+    .coordinates {
+      display: flex;
+      justify-content: center;
+      gap: 15px;
+      margin: 20px auto;
+    }
+
+    .coordinate-box {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 15px;
+      padding: 20px;
+      width: 150px;
+    }
+
+    .coordinate-value {
+      font-size: 30px;
+      font-weight: bold;
+      color: #38bdf8;
+    }
+
     #status {
       color: #94a3b8;
       line-height: 1.6;
     }
 
     .privacy {
-      margin-top: 30px;
+      margin-top: 25px;
       font-size: 13px;
       color: #94a3b8;
+    }
+
+    h2 {
+      font-size: 20px;
     }
   </style>
 </head>
 
 <body>
 
-  <h1>AI CAMERA LAB</h1>
+  <h1>AI HAND TRACKING LAB</h1>
 
   <p class="subtitle">
-    실시간 카메라 연결 실습
+    인공지능 실시간 손 특징점 인식
   </p>
 
-  <div class="camera-box">
+  <div class="camera-box" id="cameraBox">
+
     <video id="video" autoplay playsinline muted></video>
+
+    <canvas id="canvas"></canvas>
+
   </div>
 
-  <div class="buttons">
-    <button id="startBtn">
-      카메라 켜기
-    </button>
+  <button id="startBtn" disabled>
+    카메라 켜기
+  </button>
 
-    <button id="stopBtn" disabled>
-      카메라 끄기
-    </button>
-  </div>
+  <button id="stopBtn" disabled>
+    카메라 끄기
+  </button>
 
   <p id="status" role="status">
-    카메라 켜기 버튼을 눌러주세요.
+    AI 모델 준비 중...
   </p>
 
+  <h2>검지 끝 좌표 (8번 특징점)</h2>
+
+  <div class="coordinates">
+
+    <div class="coordinate-box">
+      <p>X 좌표</p>
+      <div id="xValue" class="coordinate-value">---</div>
+    </div>
+
+    <div class="coordinate-box">
+      <p>Y 좌표</p>
+      <div id="yValue" class="coordinate-value">---</div>
+    </div>
+
+  </div>
+
   <p class="privacy">
-    카메라 영상은 브라우저 내부에서만 처리됩니다.
+    카메라 영상은 브라우저 내부에서 처리됩니다.
     영상과 오디오는 저장하거나 외부로 전송하지 않습니다.
   </p>
 
-  <script>
+  <script type="module">
 
-    // 1. HTML 요소 가져오기
+    // ========================================
+    // 1. MediaPipe 라이브러리 설정
+    // ========================================
+
+    const BASE =
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21";
+
+    const MODEL =
+      "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
+
+
+    // ========================================
+    // 2. HTML 요소 가져오기
+    // ========================================
 
     const video = document.getElementById("video");
-    const statusText = document.getElementById("status");
+    const canvas = document.getElementById("canvas");
+    const cameraBox = document.getElementById("cameraBox");
+
+    const ctx = canvas.getContext("2d");
+
     const startBtn = document.getElementById("startBtn");
     const stopBtn = document.getElementById("stopBtn");
 
+    const statusText = document.getElementById("status");
+
+    const xValue = document.getElementById("xValue");
+    const yValue = document.getElementById("yValue");
+
+
+    // ========================================
+    // 3. 변수 설정
+    // ========================================
+
+    let GestureRecognizer;
+    let recognizer = null;
+    let drawingUtils = null;
+
     let stream = null;
+    let running = false;
     let connecting = false;
     let requestId = 0;
 
+    let animationId = null;
+    let lastVideoTime = -1;
 
-    // 2. 카메라 켜기
+
+    // ========================================
+    // 4. AI 모델 불러오기
+    // ========================================
+
+    async function loadAI() {
+
+      try {
+
+        const visionModule = await import(
+          BASE + "/vision_bundle.mjs"
+        );
+
+        GestureRecognizer =
+          visionModule.GestureRecognizer;
+
+        const vision =
+          await visionModule.FilesetResolver
+            .forVisionTasks(BASE + "/wasm");
+
+        // GestureRecognizer 생성
+
+        recognizer =
+          await GestureRecognizer.createFromOptions(
+            vision,
+            {
+              baseOptions: {
+                modelAssetPath: MODEL,
+                delegate: "CPU"
+              },
+
+              runningMode: "VIDEO",
+
+              numHands: 1,
+
+              minHandDetectionConfidence: 0.5,
+
+              minHandPresenceConfidence: 0.5,
+
+              minTrackingConfidence: 0.5
+            }
+          );
+
+        drawingUtils =
+          new visionModule.DrawingUtils(ctx);
+
+        startBtn.disabled = false;
+
+        showStatus(
+          "AI 준비 완료! 카메라를 켜주세요.",
+          "#4ade80"
+        );
+
+      } catch (error) {
+
+        showStatus(
+          "AI 모델 로딩 실패: 인터넷 연결을 확인하세요. " +
+          error.message,
+          "#f87171"
+        );
+
+        console.error(error);
+
+      }
+    }
+
+
+    // ========================================
+    // 5. 카메라 켜기
+    // ========================================
 
     async function startCamera() {
 
-      if (stream || connecting) return;
+      if (!recognizer || running || connecting) return;
 
       connecting = true;
       startBtn.disabled = true;
@@ -147,35 +294,33 @@
 
       try {
 
-        // 카메라 지원 여부 확인
-
-        if (!navigator.mediaDevices ||
-            !navigator.mediaDevices.getUserMedia) {
-
-          throw new Error("CAMERA_NOT_SUPPORTED");
-
-        }
-
         showStatus(
           "카메라 연결 중...",
           "#facc15"
         );
 
-        // 카메라 영상 가져오기
-        // 마이크는 사용하지 않음
+        if (!navigator.mediaDevices?.getUserMedia) {
+
+          throw new Error(
+            "HTTPS 주소와 카메라 지원 여부를 확인하세요."
+          );
+
+        }
+
+        // 카메라 사용, 마이크 사용 안 함
 
         const newStream =
           await navigator.mediaDevices.getUserMedia({
 
             video: {
+              width: { ideal: 640 },
+              height: { ideal: 480 },
               facingMode: "user"
             },
 
             audio: false
 
           });
-
-        // 연결 중 페이지를 벗어난 경우 종료
 
         if (currentRequest !== requestId) {
 
@@ -188,22 +333,23 @@
 
         stream = newStream;
 
-        // 영상을 화면에 연결
-
         video.srcObject = stream;
 
         await video.play();
 
         if (currentRequest !== requestId) return;
 
+        // 영상과 캔버스 크기 일치
+
+        resizeCanvas();
+
+        running = true;
+
+        lastVideoTime = -1;
+
         stopBtn.disabled = false;
 
-        showStatus(
-          "● 카메라가 작동 중입니다.",
-          "#4ade80"
-        );
-
-        // 외부 요인으로 카메라가 종료된 경우
+        // 외부 요인에 의한 카메라 종료 처리
 
         stream.getVideoTracks().forEach(track => {
 
@@ -222,52 +368,45 @@
 
         });
 
+        // 손 인식 시작
+
+        detectHand();
+
       } catch (error) {
 
         if (currentRequest !== requestId) return;
 
         stopCamera();
 
-        let message;
-
-        // 카메라 권한 거부
-
         if (error.name === "NotAllowedError") {
 
-          message =
-            "카메라 접근이 거부되었습니다. 브라우저의 카메라 권한을 확인하세요.";
-
-        // 카메라 장치 없음
+          showStatus(
+            "카메라 접근 권한이 거부되었습니다.",
+            "#f87171"
+          );
 
         } else if (error.name === "NotFoundError") {
 
-          message =
-            "카메라를 찾을 수 없습니다. 연결 상태를 확인하세요.";
-
-        // 카메라 사용 불가
+          showStatus(
+            "카메라를 찾을 수 없습니다.",
+            "#f87171"
+          );
 
         } else if (error.name === "NotReadableError") {
 
-          message =
-            "카메라를 사용할 수 없습니다. 다른 프로그램에서 사용 중인지 확인하세요.";
-
-        // 카메라 미지원
-
-        } else if (
-          error.message === "CAMERA_NOT_SUPPORTED"
-        ) {
-
-          message =
-            "카메라를 사용할 수 없는 환경입니다. HTTPS 주소와 브라우저를 확인하세요.";
+          showStatus(
+            "다른 프로그램에서 카메라를 사용 중인지 확인하세요.",
+            "#f87171"
+          );
 
         } else {
 
-          message =
-            "카메라 연결 오류: " + error.message;
+          showStatus(
+            "카메라 오류: " + error.message,
+            "#f87171"
+          );
 
         }
-
-        showStatus(message, "#f87171");
 
         console.error(error);
 
@@ -281,12 +420,216 @@
     }
 
 
-    // 3. 카메라 끄기
+    // ========================================
+    // 6. 영상과 캔버스 크기 일치
+    // ========================================
+
+    function resizeCanvas() {
+
+      if (!video.videoWidth || !video.videoHeight) return;
+
+      canvas.width = video.videoWidth;
+
+      canvas.height = video.videoHeight;
+
+      cameraBox.style.aspectRatio =
+        video.videoWidth + " / " + video.videoHeight;
+
+    }
+
+
+    // ========================================
+    // 7. 실시간 손 인식
+    // ========================================
+
+    function detectHand() {
+
+      if (!running) return;
+
+      try {
+
+        if (
+          video.readyState >= 2 &&
+          video.currentTime !== lastVideoTime
+        ) {
+
+          lastVideoTime = video.currentTime;
+
+          // 영상 크기가 변경되면 캔버스 조정
+
+          if (
+            canvas.width !== video.videoWidth ||
+            canvas.height !== video.videoHeight
+          ) {
+
+            resizeCanvas();
+
+          }
+
+          // 현재 영상 프레임을 AI로 분석
+
+          const result =
+            recognizer.recognizeForVideo(
+              video,
+              performance.now()
+            );
+
+          // 이전 그림 지우기
+
+          ctx.clearRect(
+            0,
+            0,
+            canvas.width,
+            canvas.height
+          );
+
+
+          // ==================================
+          // 8. 손이 인식되었을 때
+          // ==================================
+
+          if (result.landmarks.length > 0) {
+
+            const landmarks = result.landmarks[0];
+
+
+            // 특징점 사이의 연결선 표시
+
+            drawingUtils.drawConnectors(
+
+              landmarks,
+
+              GestureRecognizer.HAND_CONNECTIONS,
+
+              {
+                color: "#00ff88",
+                lineWidth: 3
+              }
+
+            );
+
+
+            // 손의 특징점 21개 표시
+
+            drawingUtils.drawLandmarks(
+
+              landmarks,
+
+              {
+                color: "#ffffff",
+                fillColor: "#00ff88",
+                radius: 4
+              }
+
+            );
+
+
+            // ================================
+            // 9. 검지 끝 좌표 가져오기
+            // ================================
+
+            const indexTip = landmarks[8];
+
+            const x = indexTip.x;
+
+            const y = indexTip.y;
+
+
+            // 정규화 좌표를 픽셀 좌표로 변환
+
+            const pixelX = x * canvas.width;
+
+            const pixelY = y * canvas.height;
+
+
+            // 검지 끝에 빨간색 원 그리기
+
+            ctx.beginPath();
+
+            ctx.arc(
+              pixelX,
+              pixelY,
+              9,
+              0,
+              Math.PI * 2
+            );
+
+            ctx.fillStyle = "#ff3344";
+
+            ctx.fill();
+
+
+            // ================================
+            // 10. X, Y 좌표 화면에 표시
+            // ================================
+
+            // 거울 화면에 맞춰 X 좌표 반전
+
+            xValue.textContent =
+              (1 - x).toFixed(3);
+
+            yValue.textContent =
+              y.toFixed(3);
+
+            showStatus(
+              "● 손 인식 중 | 특징점 21개 감지",
+              "#4ade80"
+            );
+
+          } else {
+
+            // 손이 인식되지 않았을 때
+
+            xValue.textContent = "---";
+
+            yValue.textContent = "---";
+
+            showStatus(
+              "카메라 앞에 손을 보여주세요.",
+              "#facc15"
+            );
+
+          }
+        }
+
+
+        // 다음 영상 프레임 분석
+
+        animationId =
+          requestAnimationFrame(detectHand);
+
+      } catch (error) {
+
+        stopCamera();
+
+        showStatus(
+          "손 인식 오류: " + error.message,
+          "#f87171"
+        );
+
+        console.error(error);
+
+      }
+    }
+
+
+    // ========================================
+    // 11. 카메라 끄기
+    // ========================================
 
     function stopCamera() {
 
       requestId++;
       connecting = false;
+      running = false;
+
+      if (animationId !== null) {
+
+        cancelAnimationFrame(animationId);
+
+        animationId = null;
+
+      }
 
       if (stream) {
 
@@ -300,38 +643,61 @@
       }
 
       video.pause();
+
       video.srcObject = null;
 
-      startBtn.disabled = false;
+      ctx.clearRect(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+      );
+
+      xValue.textContent = "---";
+
+      yValue.textContent = "---";
+
+      startBtn.disabled = !recognizer;
+
       stopBtn.disabled = true;
 
       showStatus(
         "카메라가 꺼져 있습니다.",
         "#94a3b8"
       );
+
     }
 
 
-    // 4. 상태 및 오류 메시지 표시
+    // ========================================
+    // 12. 상태 및 오류 메시지 표시
+    // ========================================
 
     function showStatus(message, color) {
 
       statusText.textContent = message;
+
       statusText.style.color = color;
 
     }
 
 
-    // 5. 버튼과 함수 연결
+    // ========================================
+    // 13. 버튼에 기능 연결
+    // ========================================
 
     startBtn.addEventListener("click", startCamera);
 
     stopBtn.addEventListener("click", stopCamera);
 
-
-    // 6. 페이지를 벗어나면 카메라 종료
-
     window.addEventListener("pagehide", stopCamera);
+
+
+    // ========================================
+    // 14. 프로그램 시작
+    // ========================================
+
+    loadAI();
 
   </script>
 
